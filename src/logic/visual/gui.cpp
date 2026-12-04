@@ -179,9 +179,14 @@ extern "C" void gui_on_toggle(EvHook *hook) {
     // The two situations need different teardown. In a world the game must get the pointer
     // back into its grabbed state (setIngameFocus is the right call, and its first branch
     // returns early unless inGameHasFocus is cleared first -- see ave.n() bytecode). On the
-    // main menu there is nothing to grab for, and grabbing there is exactly what pinned the
-    // cursor to the middle of the window: the player moved it, the close warped it back.
-    if (ctx->in_game) {
+    // main menu there is nothing to grab for, and grabbing there is what pinned the cursor
+    // to the middle of the window: the player moved it, the close warped it back.
+    //
+    // The test is ctx->world, not ctx->in_game: in_game is force-set to 0 for as long as
+    // the window is open (every producer does `gui[0x14] ? 0 : is_in_game(...)`, see
+    // java_natives_frame.cpp:111), so it is already 0 by the time this runs and the whole
+    // in-world teardown was skipped -- the pointer came back ungrabbed inside a game.
+    if (ctx->world) {
         set_in_game(ctx->jvm, ctx->minecraft, 0);
         java_call_minecraft_set_ingame_focus(ctx->jvm, ctx->minecraft);
     }
