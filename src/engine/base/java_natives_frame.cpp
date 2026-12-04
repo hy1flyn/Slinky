@@ -17,18 +17,12 @@ FN(void, slinky_try_pending_class_hooks, ());     // Java 9+: deferred WorldClie
 extern "C" unsigned char java_natives_frame_client_shutting_down_natives_check;
 extern "C" void hook_post_world_clear_1_7(JNIEnv *env, jclass, int key) { if (!java_natives_frame_client_shutting_down_natives_check) render_world_events(env, key, false); }
 extern "C" void hook_post_world_clear_1_8(JNIEnv *env, jclass, int key) { if (!java_natives_frame_client_shutting_down_natives_check) render_world_events(env, key, true); }
-// The rewritten instruction is Display.isActive()Z, so this MUST return a boolean: the
-// caller stores the result in `boolean flag` and branches on it (pauseOnLostFocus, the
-// pre-render guard). Returning nothing left EAX holding whatever the previous call left
-// there, so the game treated a focused window as unfocused or the reverse depending on
-// what happened to be in the register -- the window coming back from the background then
-// took a wrong branch and the frame stalled.
-extern "C" jboolean hook_is_display_active_prerender(JNIEnv *env, jclass) {
-    if (java_natives_frame_client_shutting_down_natives_check) return 0;
+extern "C" void hook_is_display_active_prerender(JNIEnv *env, jclass) {
+    if (java_natives_frame_client_shutting_down_natives_check) return;
     Jvm jvm = {java_natives_world_cached_jni_ids, env};
     tick_rotation(&jvm);
     if (ptr_to_frame_module_settings[0x14] == 1) set_local_player_max_hurt_time(&jvm);
-    return world_is_loaded(&jvm) ? 1 : 0;
+    world_is_loaded(&jvm);
 }
 
 struct Rot { float yaw, pitch; };
@@ -193,28 +187,29 @@ struct ModEnt { char padding_00[0x1e8]; void (*on_shutdown)(HEvent *); };
 struct Mgr { ModEnt **data; unsigned long long count; };
 struct GuiEvent { int type; int padding_04; HCtx *ctx; int flags; float dt; char rest[0x30]; };
 struct GuiEvent2 { long long type; HCtx *ctx; void *gui; float dt; char rest[0x2c]; };
+// The lock is held across apply_module_toggles, whose handlers can end up in a file write
+// (the GUI module saves the settings when it closes). A waiter that only spins goes on
+// hammering a core for the whole duration of that write, which both starves the holder on
+// a busy machine and makes the stall grow. Spin briefly -- the common case, a few hundred
+// nanoseconds -- then yield the rest of the timeslice so the holder always makes progress.
+// Sleep(0) is a pure yield: unlike Sleep(1) it does not wait for the system timer tick
+// (~15.6 ms), so the waiter resumes as soon as the scheduler runs it again.
 #ifdef _WIN32
 #include "slinky/win32.h"
 #else
 #include <sched.h>
-static inline void thread_yield(void) { sched_yield(); }
 #endif
 static inline __attribute__((always_inline)) void spin_lock() {
-    // A plain pause-loop lets whichever thread holds frame_spinlock starve the waiter for
-    // as long as it likes: while the GUI is open a handler can spend a long time inside
-    // the lock (settings save, module callbacks), and a waiter spinning at full speed on
-    // another core was part of the multi-second freezes. After a short pause burst the
-    // waiter gives the core up, so the owner always finishes.
     unsigned spins = 0;
     while (__atomic_exchange_n(&frame_spinlock, 1, __ATOMIC_SEQ_CST)) {
-        if (++spins < 4096) {
+        if (++spins < 2048) {
             __builtin_ia32_pause();
 #ifdef _WIN32
         } else {
-            Sleep(1);
+            Sleep(0);
 #else
         } else {
-            thread_yield();
+            sched_yield();
 #endif
         }
     }
@@ -438,11 +433,14 @@ extern "C" int on_packet(JNIEnv *env, jobject, void *pkt, unsigned char outbound
         busy = __atomic_exchange_n(&frame_spinlock, 1, __ATOMIC_SEQ_CST) != 0;
 
         if (!busy) break;
-        if (++spins < 4096) {
+        // Same ladder as spin_lock. The frame thread can be inside a settings write while
+        // holding this lock; a bare pause-loop here kept a core saturated for the whole
+        // write, which is what made a window switch stall instead of merely pausing.
+        if (++spins < 2048) {
             __builtin_ia32_pause();
 #ifdef _WIN32
         } else {
-            Sleep(1);
+            Sleep(0);
 #else
         } else {
             sched_yield();
