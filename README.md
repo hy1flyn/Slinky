@@ -1,5 +1,7 @@
 # Slinky
+- This is a very accurate reconstruction based on Slinky behavior on runtime. However this doesn't contain any generated AI artifacts that weren't there on the original Slinky.
 - Thanks for Skid Solutions Team!
+
 
 ## How to build?
 
