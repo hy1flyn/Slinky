@@ -13,6 +13,8 @@
 #include "slinky/platform.h"
 
 FN(int, windows_key_to_client_key, (unsigned long long vk));   // Windows virtual key -> client key code (0 = unmapped)
+// the GUI module's descriptor: +0x14 is its enabled byte (is the window open?)
+extern "C" char *ptr_to_gui_module_descriptor;
 
 // ---- kernel32 lookups ----
 extern "C" HMODULE kernel32_lookups(const char *module) { return GetModuleHandleA(module); }
@@ -91,6 +93,17 @@ extern "C" LRESULT game_window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         else if (wp == 0x11) vk = extended ? 0xa3 : 0xa2;         // right / left control
         else if (wp == 0x12) vk = extended ? 0xa5 : 0xa4;         // right / left alt
         int code = windows_key_to_client_key(vk);
+        // Esc while the window is open belongs to the window alone. The client closes on it
+        // through send_key; letting the message continue reached the GuiScreen that was
+        // open underneath (the multiplayer list, the pause menu) and backed out of it at the
+        // same time. Swallowing at the window procedure is the only place that reliably
+        // covers both the in-game and the main-menu case, because the game reads keys from
+        // the same messages either way. Both the down and the up message are consumed, so
+        // the game never sees a half-delivered key.
+        if (vk == 0x1b && ptr_to_gui_module_descriptor[0x14]) {
+            send_key(code, (msg & ~4u) == 0x100);
+            return 0;
+        }
         if (code && send_key(code, (msg & ~4u) == 0x100)) return 0;
         break;
     }

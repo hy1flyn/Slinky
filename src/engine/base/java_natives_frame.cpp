@@ -129,16 +129,6 @@ extern "C" void hook_click_mouse(JNIEnv *env, jclass, void *minecraft) {
     e.type = 0xf;
     dispatch_event(java_natives_world_module_manager, &e);
 }
-// ---- Item Use Fix wiring ----
-// Vanilla skips the whole right-click while the controller reports "hitting a block"
-// (mining/attacking). With an auto-clicker held down that is most of the time, so the
-// right click -- opening a shop, placing, eating -- was swallowed. The module's callbacks
-// exist (item_use_fix.cpp) but were never wired into this path; the layout below matches
-// the UseState the callbacks expect.
-struct IufState { char padding[8]; HCtx *ctx; unsigned char skip; };
-extern "C" void item_use_fix_clear_hitting_block(IufState *s);
-extern "C" void item_use_fix_restore_hitting_block(IufState *s);
-
 extern "C" void hook_right_click_mouse(JNIEnv *env, jclass, void *minecraft) {
     if (java_natives_frame_client_shutting_down_natives_check) return;
     Jvm jvm = {java_natives_world_cached_jni_ids, env};
@@ -148,19 +138,11 @@ extern "C" void hook_right_click_mouse(JNIEnv *env, jclass, void *minecraft) {
     e.type = 0xe;
     e.ctx = &ctx;
 
-    IufState iuf = {};
-    iuf.ctx = &ctx;
-    item_use_fix_clear_hitting_block(&iuf);
-
     e.cancel = 0;
     dispatch_event(java_natives_world_module_manager, &e);
     tick_click(&ctx);
-    if (e.cancel) {
-        item_use_fix_restore_hitting_block(&iuf);
-        return;
-    }
+    if (e.cancel) return;
     java_call_minecraft_right_click_mouse(&jvm, minecraft);
-    item_use_fix_restore_hitting_block(&iuf);
     e.type = 0xf;
     dispatch_event(java_natives_world_module_manager, &e);
     tick_click_done(&ctx);
@@ -266,61 +248,50 @@ extern "C" void hook_update_display(JNIEnv *env) {
     int H = display_height(&jvm);
     if (0.0 > frame_start_time) frame_start_time = now;
 
-    if (frame_render_target) {
-        // A hidden window (minimized, or unfocused behind another one) needs its message
-        // pump -- Display.update below still runs for that -- but the whole NanoVG pass is
-        // wasted while nothing is visible, and on slow drivers it is exactly where an
-        // occluded window turned into a multi-second freeze. Skip the painting, and ask
-        // for a full repaint on the first visible frame back.
-        if (world_is_loaded(&jvm)) {
-            if (!is_event_handled(java_natives_world_module_manager, 0xa)) {
-                render_target_width = W;
-                render_target_height = H;
-                if (resize_render_target(frame_render_target, W, H)) {
-                    frame_resize_cooldown = 0xa;
-                } else if (frame_resize_cooldown > 0) {
-                    frame_resize_cooldown = frame_resize_cooldown - 1;
-                }
-                void *gui = frame_render_target;
-                set_render_scale(gui, gui_get_scale_entry());
-                double dt = now - frame_start_time;
-                if (dt > threshold_0_00833333) {
-                    float fdt = (float)dt;
-                    GuiEvent e = {};
-                    e.type = 9;
-                    e.ctx = &ctx;
-                    e.dt = fdt;
-                    dispatch_event(java_natives_world_module_manager, (HEvent *)&e);
-                    int flags = e.flags;
-                    frame_input_flag = flags & 1;
+    if (frame_render_target && !is_event_handled(java_natives_world_module_manager, 0xa)) {
+        render_target_width = W;
+        render_target_height = H;
+        if (resize_render_target(frame_render_target, W, H)) {
+            frame_resize_cooldown = 0xa;
+        } else if (frame_resize_cooldown > 0) {
+            frame_resize_cooldown = frame_resize_cooldown - 1;
+        }
+        void *gui = frame_render_target;
+        set_render_scale(gui, gui_get_scale_entry());
+        double dt = now - frame_start_time;
+        if (dt > threshold_0_00833333) {
+            float fdt = (float)dt;
+            GuiEvent e = {};
+            e.type = 9;
+            e.ctx = &ctx;
+            e.dt = fdt;
+            dispatch_event(java_natives_world_module_manager, (HEvent *)&e);
+            int flags = e.flags;
+            frame_input_flag = flags & 1;
 
-                    if (flags & 1) {
-                        if ((flags & 2) || frame_repass_needed || frame_resize_cooldown > 0) {
-                            unsigned char again = (unsigned)(flags & 2) >> 1;
-                            (*ptr_to_pGlPushAttrib)(0xffffffff);
-                            begin_frame_framebuffer(frame_render_target, now);
-                            GuiEvent2 e2 = {0xa, &ctx, frame_render_target, fdt, {}};
-                            dispatch_event(java_natives_world_module_manager, (HEvent *)&e2);
-
-                            clear_frame(frame_render_target);
-                            (*ptr_to_pGlPopAttrib)();
-                            frame_repass_needed = again;
-                        }
-                    }
-                    frame_start_time = now;
-                }
-                if (frame_input_flag) {
+            if (flags & 1) {
+                if ((flags & 2) || frame_repass_needed || frame_resize_cooldown > 0) {
+                    unsigned char again = (unsigned)(flags & 2) >> 1;
                     (*ptr_to_pGlPushAttrib)(0xffffffff);
-                    begin_frame(frame_render_target, now);
-                    draw_framebuffer_texture_over_screen(frame_render_target);
-                    end_frame(frame_render_target);
+                    begin_frame_framebuffer(frame_render_target, now);
+                    GuiEvent2 e2 = {0xa, &ctx, frame_render_target, fdt, {}};
+                    dispatch_event(java_natives_world_module_manager, (HEvent *)&e2);
+
+                    clear_frame(frame_render_target);
                     (*ptr_to_pGlPopAttrib)();
-                } else {
-                    frame_repass_needed = 1;
+                    frame_repass_needed = again;
                 }
-            } else {
-                frame_repass_needed = 1;
             }
+            frame_start_time = now;
+        }
+        if (frame_input_flag) {
+            (*ptr_to_pGlPushAttrib)(0xffffffff);
+            begin_frame(frame_render_target, now);
+            draw_framebuffer_texture_over_screen(frame_render_target);
+            end_frame(frame_render_target);
+            (*ptr_to_pGlPopAttrib)();
+        } else {
+            frame_repass_needed = 1;
         }
     }
     // Called every frame, not only when something is queued: a batch that was applied on the

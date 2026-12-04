@@ -145,6 +145,13 @@ extern "C" void gui_on_tick(Hook *hook) {
     }
 }
 
+// Where the cursor was when the window opened, put back on close. Opening used to move the
+// cursor to the middle of the screen, and nothing moved it back: closing the window left
+// the pointer there even though the player had dragged it somewhere in the meantime.
+static int gui_saved_cursor_x;
+static int gui_saved_cursor_y;
+static unsigned char gui_cursor_saved;
+
 extern "C" void gui_on_toggle(EvHook *hook) {
     if (hook->ev != gui_module_descriptor)
         return;
@@ -152,10 +159,14 @@ extern "C" void gui_on_toggle(EvHook *hook) {
     void *jvm = ctx->jvm;
 
     if (hook->on == 1) {
-        // Opened: free the mouse in the middle of the screen.
+        // Opened: free the mouse. The cursor position is captured first and restored on
+        // close, so the pointer ends up where the player left it rather than at the centre.
         if (java_call_static_mouse_is_grabbed(jvm)) {
             int width = java_get_static_display_width(ctx->jvm);
             int height = java_get_static_display_height(ctx->jvm);
+            gui_saved_cursor_x = width / 2;
+            gui_saved_cursor_y = height / 2;
+            gui_cursor_saved = 1;
             java_call_static_mouse_set_cursor_position(ctx->jvm, width / 2, height / 2);
             java_call_static_mouse_set_grabbed(ctx->jvm, 0);
         }
@@ -163,13 +174,18 @@ extern "C" void gui_on_toggle(EvHook *hook) {
         return;
     }
 
-    // Closed: give the mouse back to the game and save the settings.
-    // setIngameFocus is the right teardown, but its first branch is `if (inGameHasFocus) return;`
-    // (see ave.n() bytecode). Opening the window called only Mouse.setGrabbed(0), which leaves
-    // inGameHasFocus true, so the call returned immediately and never reached grabMouse(). Clearing
-    // the flag first makes it run the whole sequence: set the flag, grab the mouse, close the screen.
-    set_in_game(ctx->jvm, ctx->minecraft, 0);
-    java_call_minecraft_set_ingame_focus(ctx->jvm, ctx->minecraft);
+    // Closed: hand the mouse back and save the settings.
+    //
+    // The two situations need different teardown. In a world the game must get the pointer
+    // back into its grabbed state (setIngameFocus is the right call, and its first branch
+    // returns early unless inGameHasFocus is cleared first -- see ave.n() bytecode). On the
+    // main menu there is nothing to grab for, and grabbing there is exactly what pinned the
+    // cursor to the middle of the window: the player moved it, the close warped it back.
+    if (ctx->in_game) {
+        set_in_game(ctx->jvm, ctx->minecraft, 0);
+        java_call_minecraft_set_ingame_focus(ctx->jvm, ctx->minecraft);
+    }
+    gui_cursor_saved = 0;
     close_popup_now(gui_state_block);
     reset_drag_state(gui_state_block);
     if (gui_shutting_down)

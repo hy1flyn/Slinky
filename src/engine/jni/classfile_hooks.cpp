@@ -131,6 +131,7 @@ extern "C" jobject get_current_screen(Jvm *jvm, jobject object) {
     jobject x = JCALLN(jvm, GetObjectField, object, (jfieldID)ids->Minecraft_currentScreen);
     return JCALLN(jvm, IsInstanceOf, x, (jclass)ids->GuiContainer) ? x : nullptr;
 }
+
 extern "C" jobject java_get_minecraft_render_manager(Jvm *jvm, jobject minecraft) {
     if (jvm->ids->variant != 0)
         return JCALL(jvm, GetObjectField, minecraft, (jfieldID)ids->Minecraft_renderManager);
