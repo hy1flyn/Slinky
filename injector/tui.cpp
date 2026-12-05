@@ -26,13 +26,22 @@ bool g_colour = false;
 // never blinks a dead eye.
 constexpr int kDogRows = 8;         // blank + 4 body + 1 leg + 1 ground + blank
 constexpr int kDogWidth = 36;
-constexpr int kGroundLen = 64;
+constexpr int kGroundLen = 64;      // scroll buffer, longer than the visible strip
+constexpr int kGroundVisible = 25;  // measured from the reference: 25 cells
+// Mascot walk cadence, ms per pose (the reference measures 200 ms; 220 felt right).
+static const int kFrameMs = 220;
 
 const char *const kBlankRow = "                                    ";
 const char *const kGroundStatic = "------------------------------------";
 
+// Verbatim from the reference loader's string blob: six 30-character rows per walking
+// pose. Row 0 is the tail cap -- ONE underscore, indented one column further right than the
+// tail below it (pose 0: tail at column 0, cap at column 1; pose 1: tail 1, cap 2; pose 2:
+// tail 2, cap 3). The failed pose has five rows and no cap; its table starts with a blank
+// row so every entry here has exactly kDogRows items.
 const char *const kDogFrames[5][kDogRows] = {
-    {kBlankRow,
+    {
+     " _                            ",
      "((                  ____      ",
      " \\\\________________( ( e\\____o",
      " (                     _____/ ",
@@ -40,7 +49,8 @@ const char *const kDogFrames[5][kDogRows] = {
      "  /   \\           \\  /        ",
      kGroundStatic,
      kBlankRow},
-    {kBlankRow,
+    {
+     "  _                           ",
      " ((                 ____      ",
      " ||________________( ( e\\____o",
      " (                     _____/ ",
@@ -48,7 +58,8 @@ const char *const kDogFrames[5][kDogRows] = {
      "   )  |           |   )       ",
      kGroundStatic,
      kBlankRow},
-    {kBlankRow,
+    {
+     "   _                          ",
      "  //                ____      ",
      " //________________( ( e\\____o",
      " (                     _____/ ",
@@ -56,7 +67,8 @@ const char *const kDogFrames[5][kDogRows] = {
      "   \\  /           /   \\       ",
      kGroundStatic,
      kBlankRow},
-    {kBlankRow,
+    {
+     "  _                           ",
      " ((                 ____      ",
      " ||________________( ( e\\____o",
      " (                     _____/ ",
@@ -119,8 +131,10 @@ Screen::Screen(bool animate) : animate_(animate && StdoutIsTty()) {
     // random and different every run.
     std::random_device device;
     std::mt19937 rng(device());
+    // The reference's floor mixes roughly 3:2 underscores over dashes; a coin flip read as
+    // mostly dashes. Two draws out of five are dashes.
     ground_tile_.reserve(kGroundLen);
-    for (int i = 0; i < kGroundLen; i++) ground_tile_.push_back((rng() & 1) ? '-' : '_');
+    for (int i = 0; i < kGroundLen; i++) ground_tile_.push_back((rng() % 5) < 2 ? '-' : '_');
 }
 
 Screen::~Screen() { LeaveScreen(); }
@@ -144,10 +158,10 @@ void Screen::FlushPage() {
 
 std::string Screen::GroundRow() const {
     std::string row;
-    row.reserve(kDogWidth);
+    row.reserve(kGroundVisible);
     const int len = (int)ground_tile_.size();
     const int index = len ? ground_offset_ % len : 0;
-    for (int i = 0; i < kDogWidth; i++) row.push_back(len ? ground_tile_[(index + i) % len] : '-');
+    for (int i = 0; i < kGroundVisible; i++) row.push_back(len ? ground_tile_[(index + i) % len] : '-');
     return row;
 }
 
@@ -159,8 +173,10 @@ std::string Screen::MascotFrame() const {
     for (int r = 0; r < kDogRows; r++) {
         art += "\x1b[2K";           // wipe the row so no old art shows through
         art += white();
-        // The single ground row scrolls; every other row is fixed.
-        if (!failed_ && r == kDogRows - 2) art += GroundRow();
+        // The ground row scrolls in every pose including the failed one: the error page is
+        // exactly where a straight static line stands out most. The failed pose's own
+        // ground entry in the frame table is ignored.
+        if (r == kDogRows - 2) art += GroundRow();
         else art += rows[r];
         art += "\r\n";
     }
@@ -314,18 +330,27 @@ void Screen::SupportNote() {
 
 void Screen::RepaintMascot() {
     if (!animate_) return;
-    // The page was buffered; putting it on screen now, before the mascot tick, is what
-    // makes a stage switch a single repaint instead of several (reference: flushPage).
     if (composing_) FlushPage();
-    // Save the cursor, jump home, redraw the mascot, come back: the dog stays anchored
-    // no matter where the text beneath it ended.
+
+    // Advance by elapsed time, not by call count: stages that meet end-to-start repaint
+    // back to back, and counting calls made the pose jump twice in a row at every seam.
+    if (walking_ && !failed_) {
+        auto now = std::chrono::steady_clock::now();
+        if (!has_tick_) {
+            has_tick_ = true;
+            tick_at_ = now + std::chrono::milliseconds(kFrameMs);
+        } else if (now >= tick_at_) {
+            long long steps = std::chrono::duration_cast<std::chrono::milliseconds>(now - tick_at_).count()
+                              / kFrameMs + 1;
+            frame_ = (int)((frame_ + steps) % 4);
+            ground_offset_ += (int)steps;
+            tick_at_ += std::chrono::milliseconds(steps * kFrameMs);
+        }
+    }
+
     std::string out = "\x1b[s\x1b[H" + MascotFrame() + "\x1b[u";
     std::fwrite(out.data(), 1, out.size(), stdout);
     std::fflush(stdout);
-    if (walking_ && !failed_) {
-        frame_ = (frame_ + 1) % 4;
-        ground_offset_ += 1;
-    }
 }
 
 void Screen::SetFailed(bool failed) {
@@ -393,8 +418,22 @@ void Screen::CountdownClose(int seconds, const std::string &message, bool line_a
 bool Screen::WaitForDismissal() {
     if (!animate_) return true;
     FlushPage();
-    HoldStage(2.5);
-    return true;
+    if (!StdoutIsTty()) return true;   // no console: nothing to hold
+#if defined(_WIN32)
+    // Hold the error page until the console window is closed. No prompt, no key wait.
+    for (;;) {
+        Sleep(200);
+        HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+        if (!out || out == INVALID_HANDLE_VALUE) return true;
+        DWORD mode = 0;
+        if (!GetConsoleMode(out, &mode)) return true;   // window closed
+    }
+#else
+    for (;;) {
+        sleep_ms(200);
+        if (!StdoutIsTty()) return true;
+    }
+#endif
 }
 
 }  // namespace Tui

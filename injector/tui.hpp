@@ -106,6 +106,8 @@ private:
     bool composing_ = false;      // buffering a page so it appears in one write
     int frame_ = 0;
     int ground_offset_ = 0;
+    bool has_tick_ = false;                                    // tick_at_ is initialised
+    std::chrono::steady_clock::time_point tick_at_{};           // when the next pose is due
     std::string ground_tile_;
     std::string page_buffer_;
     std::string last_page_;       // last frame written, so a redraw of nothing is skipped

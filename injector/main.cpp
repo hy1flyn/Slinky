@@ -296,12 +296,15 @@ void download_updates_page(Tui::Screen &screen) {
     screen.PlainDetailTight("Client", "Done", Tui::white(), true);
     screen.PlainDetailTight("Loader", "downloading metadata...", Tui::white(), false);
     screen.FlushPage();                 // show both rows before the loader resolves
-    screen.HoldStage(1.4);
+    // Time the two rows are readable together. Long enough that the "downloading
+    // metadata..." line is not a flicker, short enough not to look like a hang.
+    screen.HoldStage(1.2);
     screen.RewriteLastDetail("Loader", "Done", Tui::white(), false);
-    // The outcome does not need to be admired: once the loader row reads "Done" the next
-    // stage starts right away. The hold only exists so the rewrite is not overwritten by
-    // the page switch in the same frame -- a quarter second is enough to read it.
-    screen.HoldStage(0.9);
+    // Once the loader row reads "Done" the page has nothing left to show, so the next stage
+    // starts promptly. The hold exists only so the rewrite is on screen for a beat before
+    // the page is replaced; 400 ms is one mascot frame and a half (see the 150 ms cadence in
+    // tui.cpp), which reads as "it finished" rather than as an abrupt switch.
+    screen.HoldStage(0.4);
 }
 
 }  // namespace
