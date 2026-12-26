@@ -425,7 +425,14 @@ bool Inject(unsigned long pid, const std::string &library, const LogFn &log) {
                         // The HMODULE return is truncated to a DWORD, so only zero is
                         // meaningful. A worker may also deliberately unload itself after
                         // reporting a failure, which is why the module list decides.
-                        if (exit_code) ok = true;
+                        // 0x7d7 is the client's ERR_ALREADY_LOADED: a previous live
+                        // client answered the second-instance guard.
+                        if (exit_code == 0x7d7) {
+                            log("Slinky is already running in this process; ignoring second injection.");
+                            ok = true;
+                        } else if (exit_code) {
+                            ok = true;
+                        }
                     }
                     if (!ok) {
                         // Up to five seconds for the mapping to appear; a successful

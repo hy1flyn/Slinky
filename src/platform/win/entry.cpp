@@ -4,9 +4,11 @@
 #include "slinky/win32.h"
 
 extern "C" void start_unload_thread(HMODULE self);   // protected/input.cpp: unload thread (teardown, then FreeLibraryAndExitThread)
+extern "C" void start_unload_thread_with_code(HMODULE self, DWORD exit_code);   // same, exit code carries the setup error
 
 static DWORD start_thread(LPVOID self) {
-    if (slinky_setup(self)) start_unload_thread((HMODULE)self);   // failed: report was printed, take the DLL out again
+    int err = slinky_setup(self);
+    if (err) start_unload_thread_with_code((HMODULE)self, (DWORD)err);   // failed: take the DLL out again; the exit code tells the injector why
     return 0;
 }
 

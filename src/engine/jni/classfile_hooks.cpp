@@ -248,10 +248,12 @@ struct JvmtiTable { void *fn[160]; };
 typedef int (*JvmtiSetEventMode)(JvmtiTable **, int mode, int event, void *thread, ...);
 typedef int (*JvmtiRetransform)(JvmtiTable **, int count, jclass *classes);
 typedef int (*JvmtiRelinquish)(JvmtiTable **, const void *caps);
+typedef int (*JvmtiDispose)(JvmtiTable **);
 #define JVMTI(env, idx, T) ((T)(*(env))->fn[idx])
 extern "C" unsigned char classfile_hooks_1_while_hooks_are_installed;       // 1 while the hooks are installed
 extern "C" jobject classfile_hooks_global_ref_transformer_class;              // global ref of the transformer class
 extern "C" const char ptr_to_hook_installer_class_file_slinkyhooks13[];        // JVMTI capabilities that were added
+extern "C" void **g_jvmti;                                                       // init.cpp: the one environment this client owns
 #define JVMTI_CHECK(call)                       \
     do {                                        \
         int check_error = (call);               \
@@ -309,11 +311,30 @@ extern "C" int remove_class_hooks(JNIEnv *env, JvmtiTable **jvmti) {
             if (i == 6 && !restore_world_client) continue;
             if (all[i]) classes[n++] = all[i];
         }
-        if (n) JVMTI_CHECK(JVMTI(jvmti, 151, JvmtiRetransform)(jvmti, n, classes));
+        // Retransform one class at a time. Some launchers (Lunar/OneClient, Forge with
+        // additional transformers) accept a single-class RetransformClasses call but
+        // reject or deadlock the batched multi-class form. Restoring what can be restored
+        // keeps the failure isolated instead of aborting the whole unload at once; if a
+        // class really cannot be restored we still abort (the error is reported) so the
+        // DLL is not freed while patched call sites still point into it.
+        int restore_err = 0;
+        for (int i = 0; i < n; i++) {
+            int one_err = JVMTI(jvmti, 151, JvmtiRetransform)(jvmti, 1, &classes[i]);
+            if (one_err && !restore_err) restore_err = one_err;
+        }
+        if (restore_err) { err = restore_err + 0x2ee0; goto out; }
         if (restore_world_client) __atomic_store_n(&classfile_hooks_world_client_patched, 0, __ATOMIC_SEQ_CST);
     }
     __atomic_store_n(&g_disarming, 0, __ATOMIC_SEQ_CST);
     JVMTI_CHECK(JVMTI(jvmti, 142, JvmtiRelinquish)(jvmti, ptr_to_hook_installer_class_file_slinkyhooks13));
+    // Dispose the JVMTI environment we created for this session (Slot 126 in the
+    // JVMTI function table - NOT 149: 149 is SetVerboseFlag).  Leaving the
+    // environment alive kept the JVM holding our callback table and made a later
+    // re-injection run against stale JVMTI state, which is what surfaced as
+    // "already loaded" after unload/re-inject.  Once this succeeds init.cpp no
+    // longer owns an environment and the next injection creates a fresh one.
+    JVMTI_CHECK(JVMTI(jvmti, 126, JvmtiDispose)(jvmti));
+    g_jvmti = nullptr;
     err = 0;
 out:
     __atomic_store_n(&g_disarming, 0, __ATOMIC_SEQ_CST);

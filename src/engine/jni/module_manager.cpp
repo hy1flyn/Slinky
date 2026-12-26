@@ -219,30 +219,19 @@ extern "C" void apply_module_toggles(HCtx *ctx) {
             mask |= handler_mask(mod);
         }
         rebuild(manager, mask);
-        if (game_ready) {
-            for (unsigned long long i = 0; i < n; i++) {
-                ToggleEvent e = {5, ctx, manager->en_list[i], 1, {}};
-                Handler *h = ctx->module_manager->lists[5];
-                for (Handler f = *h; f; f = *++h) f(&e);
-            }
-            manager->en_count = 0;
-        } else {
-            // No world yet: the modules are on and their handlers are wired, but the
-            // toggle notifications have to wait (they read game objects). Remember the
-            // batch so it is announced on the first frame that has a player and a world.
-            for (unsigned long long i = 0; i < n; i++) defer_append(deferred_enable, &deferred_enable_n, manager->en_list[i]);
-            manager->en_count = 0;
-        }
-        manager = ctx->module_manager;
-    } else if (game_ready && deferred_enable_n) {
-        // A batch queued on the main menu is announced now that the game is ready.
-        unsigned long long n = deferred_enable_n;
-        deferred_enable_n = 0;
+        // Announce every enable right away, including on the main menu. The toggle
+        // listeners that read game objects already guard themselves on ctx->world,
+        // ctx->player or ctx->in_game (Block In, Auto Pot, Friends, Teams, ...); the old
+        // "wait until a world exists" gate only held back the HUD listeners. That made
+        // Notifications count nothing while on the menu and then flush every queued
+        // "Enabled X" line at once when a world was finally joined.
         for (unsigned long long i = 0; i < n; i++) {
-            ToggleEvent e = {5, ctx, deferred_enable[i], 1, {}};
+            ToggleEvent e = {5, ctx, manager->en_list[i], 1, {}};
             Handler *h = ctx->module_manager->lists[5];
             for (Handler f = *h; f; f = *++h) f(&e);
         }
+        manager->en_count = 0;
+        manager = ctx->module_manager;
     }
     if (manager->dis_count) {
         unsigned long long mask = 0;
@@ -260,33 +249,27 @@ extern "C" void apply_module_toggles(HCtx *ctx) {
             mask |= handler_mask(mod);
         }
         rebuild(manager, mask);
-        if (game_ready) {
-            for (unsigned long long i = 0; i < n; i++) {
-                Module *mod = manager->dis_list[i];
-                ToggleEvent e = {5, ctx, mod, 0, {}};
-                for (unsigned k = 0; k < saved_n; k++) saved[k](&e);
+        // Same as enables: send the switch-off notification immediately so modules
+        // toggled from the main menu show their "Disabled X" note there. Only the
+        // ownership hand-back (release_owner) still has to wait for a world, because it
+        // restores hotbar/timer state that only exists while in game.
+        for (unsigned long long i = 0; i < n; i++) {
+            Module *mod = manager->dis_list[i];
+            ToggleEvent e = {5, ctx, mod, 0, {}};
+            for (unsigned k = 0; k < saved_n; k++) saved[k](&e);
+            if (game_ready)
                 release_owner(mod);
-            }
-        } else {
-            // No world yet. The module is already off and out of the handler tables, but
-            // release_owner still has to run: it hands the hotbar back (rotation_and_hotbar_ticks),
-            // which the module managers take on enable. Dropping the batch here left a module
-            // switched off on the main menu still claiming ownership, so the automatic hotbar
-            // switching of everything else stalled. Remember it for the first frame with a world.
-            for (unsigned long long i = 0; i < n; i++) defer_append(deferred_disable, &deferred_disable_n, manager->dis_list[i]);
+            else
+                defer_append(deferred_disable, &deferred_disable_n, mod);
         }
         manager->dis_count = 0;
     } else if (game_ready && deferred_disable_n) {
-        // A disable batch queued on the main menu is released now that the game is ready.
+        // Only the hotbar/timer ownership hand-back was held over from the main menu;
+        // the toggle notification itself was already sent when the module switched off.
         unsigned long long n = deferred_disable_n;
         deferred_disable_n = 0;
-        for (unsigned long long i = 0; i < n; i++) {
-            Module *mod = deferred_disable[i];
-            ToggleEvent e = {5, ctx, mod, 0, {}};
-            Handler *h = manager->lists[5];
-            for (Handler f = *h; f; f = *++h) f(&e);
-            release_owner(mod);
-        }
+        for (unsigned long long i = 0; i < n; i++)
+            release_owner(deferred_disable[i]);
     }
 }
 

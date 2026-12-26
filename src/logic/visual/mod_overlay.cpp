@@ -118,13 +118,15 @@ static Entry *find(Module *module) {
 }
 
 extern "C" void mod_overlay_on_hud_tick(FlagHook *hook) {
-    // Bit 0 asks the frame code to composite the HUD layer at all; bit 1 asks for a
-    // repaint of that layer. The overlay always needs both: it is the module list, and
-    // it has to keep redrawing while rows animate and fade. It used to rely on the GUI
-    // module's own hud tick for bit 1, but that tick only runs while the GUI module is
-    // enabled, so the whole HUD stopped repainting outside a world (where a pending
-    // repass happened to cover for it) the moment the window was shut. Ask for both here.
-    hook->flags |= 3;
+    // Always composite the HUD layer (bit 0). A repaint (bit 1) is only needed while
+    // rows are animating or fading; when static the cached layer still has the final
+    // look. This matches the official client's hud tick and avoids re-entering the
+    // NanoVG frame (and re-measuring the row text) on every frame while a transition
+    // screen is up.
+    unsigned f = hook->flags;
+    hook->flags = f | 1;
+    if (mod_overlay_animating || mod_overlay_fade > 0.0f)
+        hook->flags = f | 3;
 }
 
 extern "C" void mod_overlay_on_profile_event(FlagHook *hook) {
@@ -299,7 +301,11 @@ extern "C" void mod_overlay_render(RenderEvt *h) {
             nvg_FillColor(nvg, detail);
             nvg_text(nvg, end + SUFFIX_GAP, ty, e->suffix, nullptr);
         }
-        y += alpha * (mod_overlay_vertical_padding + mod_overlay_vertical_padding + e->h);
+        // Advance by the full row height, not alpha-scaled height. The background rect
+        // above is always drawn at the full height; scaling the advance by the fade
+        // alpha made the whole list slide upward while rows were still fading in (the
+        // "mod overlay is slightly higher on the world-loading screen" bug).
+        y += mod_overlay_vertical_padding + mod_overlay_vertical_padding + e->h;
     }
     nvg_GlobalAlpha(nvg, FULLY_SHOWN);
 }

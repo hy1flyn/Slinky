@@ -13,6 +13,8 @@
 #include "slinky/platform.h"
 
 FN(int, windows_key_to_client_key, (unsigned long long vk));   // Windows virtual key -> client key code (0 = unmapped)
+FN(void, libc_free, (void *ptr));
+FN(void *, libc_malloc, (unsigned long long n));
 // the GUI module's descriptor: +0x14 is its enabled byte (is the window open?)
 extern "C" char *ptr_to_gui_module_descriptor;
 
@@ -194,12 +196,25 @@ extern "C" void post_synthetic_click(bool left, bool down) {
 }
 
 // ---- unload: a thread waits a second (so the hooks have returned) then frees the DLL ----
-extern "C" DWORD unload_thread(LPVOID module) {
+struct UnloadArg { HMODULE module; DWORD code; };
+static DWORD WINAPI unload_thread(LPVOID argp) {
+    UnloadArg a = *(UnloadArg *)argp;
+    libc_free(argp);
     Sleep(1000);
     if (!slinky_teardown()) {   // release what start-up built (init.cpp), then the DLL itself
         return 0;
     }
-    FreeLibraryAndExitThread((HMODULE)module, 0);
+    // The exit code is what LoadLibraryW's remote thread reports back to the injector.
+    // A startup failure hands its error up here, so the injector can tell "a client is
+    // already alive in this JVM" (0x7d7) apart from every other failure.
+    FreeLibraryAndExitThread(a.module, a.code);
     return 0;
 }
-extern "C" void start_unload_thread(HMODULE self) { CloseHandle(CreateThread(0, 0, unload_thread, self, 0, 0)); }
+extern "C" void start_unload_thread_with_code(HMODULE self, DWORD exit_code) {
+    UnloadArg *a = (UnloadArg *)libc_malloc(sizeof(UnloadArg));
+    if (!a) return;
+    a->module = self;
+    a->code = exit_code;
+    CloseHandle(CreateThread(0, 0, unload_thread, a, 0, 0));
+}
+extern "C" void start_unload_thread(HMODULE self) { start_unload_thread_with_code(self, 0); }

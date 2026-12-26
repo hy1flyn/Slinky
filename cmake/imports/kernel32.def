@@ -1,6 +1,7 @@
 LIBRARY kernel32.dll
 EXPORTS
 CloseHandle
+CreateFileMappingW
 CreateDirectoryW
 CreateFileW
 CreateThread
@@ -19,11 +20,13 @@ GetStdHandle
 GetSystemTimeAsFileTime
 GetTempPathW
 LoadLibraryA
+MapViewOfFile
 OutputDebugStringA
 QueryPerformanceCounter
 QueryPerformanceFrequency
 MultiByteToWideChar
 ReadFile
 Sleep
+UnmapViewOfFile
 WideCharToMultiByte
 WriteFile

@@ -2,7 +2,15 @@
 #include "slinky/engine.h"
 #include "slinky/jids.h"
 #include "slinky/platform.h"
+#include "slinky/win32.h"
 #include <stdarg.h>
+
+// Process-scoped "a client is alive" flag shared between injections. Kernel-object
+// plumbing (win32.h carries only CloseHandle in this tree).
+extern "C" __declspec(dllimport) void *__stdcall CreateFileMappingW(void *file, void *attr, unsigned long protect, unsigned long size_hi, unsigned long size_lo, const wchar_t *name);
+extern "C" __declspec(dllimport) void *__stdcall MapViewOfFile(void *mapping, unsigned long access, unsigned long off_hi, unsigned long off_lo, unsigned long long bytes);
+extern "C" __declspec(dllimport) int __stdcall UnmapViewOfFile(const void *view);
+enum { FS_PAGE_READWRITE = 0x04, FS_FILE_MAP_READ = 0x04, FS_FILE_MAP_WRITE = 0x02 };
 
 // ---- state created here (the data_* globals of the image; all read elsewhere) ----
 struct VmTable {   // JNIInvokeInterface
@@ -127,7 +135,9 @@ static void detach(bool attached) {
 // capabilities the install added nor the event callbacks nor the enabled ClassFileLoadHook event, so a
 // disarm on a re-fetched environment does nothing and RetransformClasses fails with
 // JVMTI_ERROR_MUST_POSSESS_CAPABILITY (99). The original keeps one environment; reuse the cached one.
-static void **g_jvmti;
+// C linkage: classfile_hooks.cpp clears it after disposing the environment so a later
+// injection creates a fresh one instead of reusing a disposed handle.
+extern "C" void **g_jvmti = nullptr;
 static int hooks_set(JNIEnv *env, bool enable) {
     void **jvmti;
     int err;
@@ -283,6 +293,17 @@ extern "C" int slinky_setup(void *self) {
 // Returns 0 when the class hooks could not be removed: the JVM may still dispatch into this DLL, so the
 // caller must keep it loaded instead of calling FreeLibrary.
 extern "C" int slinky_teardown(void) {
+    // Clear the process-scoped alive flag before anything can fail below: from this point a
+    // fresh injection must be allowed, whether or not the rest of the teardown succeeds. (A
+    // failed unload keeps the DLL mapped but inert; the JVM-side truth is what the flag holds.)
+    {
+        void *m = CreateFileMappingW((void *)-1, 0, FS_PAGE_READWRITE, 0, 64, L"SlinkyClientAlive");
+        if (m) {
+            unsigned char *v = (unsigned char *)MapViewOfFile(m, FS_FILE_MAP_READ | FS_FILE_MAP_WRITE, 0, 0, 64);
+            if (v) { v[0] = 0; UnmapViewOfFile(v); }
+            CloseHandle(m);
+        }
+    }
     // from here the packet tap and every Java native are inert: they check java_natives_frame_client_shutting_down_natives_check first, and the
     // frees below must not race one (this covers the start-up failure path too, where hook_update_display never ran)
     java_natives_frame_client_shutting_down_natives_check = 1;

@@ -3,8 +3,20 @@
 // through the ClassFileLoadHook (class_file_load_hook, see classfile_hooks.cpp). The tables of what gets rewritten are data
 // (hook_tables.inc, generated from the image by tools/gen_hooks.py): the original assembled them on its stack.
 #include "slinky/engine.h"
+#include "slinky/win32.h"
 #include "slinky/jnienv.h"
 #include "slinky/jids.h"
+
+// Process-scoped "this JVM has a live client" flag. The guard used to be FindClass("SlinkyHooks13"),
+// but the JVM never unloads a class, so after a successful unload the next injection found the old
+// class and reported "already running" for a client that no longer existed. The named mapping holds
+// a single byte that the installer sets to 1 once the hooks are live and teardown clears before it
+// frees the DLL; a missing mapping means "no live client".
+extern "C" __declspec(dllimport) void *__stdcall CreateFileMappingW(void *file, void *attr, unsigned long protect, unsigned long size_hi, unsigned long size_lo, const wchar_t *name);
+extern "C" __declspec(dllimport) void *__stdcall MapViewOfFile(void *mapping, unsigned long access, unsigned long off_hi, unsigned long off_lo, unsigned long long bytes);
+extern "C" __declspec(dllimport) int __stdcall UnmapViewOfFile(const void *view);
+enum { FS_PAGE_READWRITE = 0x04, FS_FILE_MAP_READ = 0x04, FS_FILE_MAP_WRITE = 0x02 };
+static HANDLE hook_installer_alive_map;
 FN(void *, libc_memcpy_alt, (void *dest, const void *src, unsigned long long n));
 extern "C" char hook_native_pointer_table[];
 // Copies the 23 native pointers to hook_native_pointer_table (the original installer read them back from there; this
@@ -108,6 +120,24 @@ extern "C" int install_class_hooks(Jvm *jvm, JvmtiTable **jvmti) {
         return 0x7d0;
     }
     if (classfile_hooks_1_while_hooks_are_installed) return 0;
+    {
+        HANDLE map = CreateFileMappingW(
+            (HANDLE)-1 /* page-file backed */, nullptr,
+            FS_PAGE_READWRITE, 0, 64, L"SlinkyClientAlive");
+        if (map) {
+            unsigned char *view = (unsigned char *)MapViewOfFile(map, FS_FILE_MAP_READ | FS_FILE_MAP_WRITE, 0, 0, 64);
+            if (view) {
+                unsigned char alive = view[0];
+                UnmapViewOfFile(view);
+                if (alive == 1) {
+                    CloseHandle(map);
+                    return 0x7d7;   // ERR_ALREADY_LOADED: a previous client is alive in this JVM
+                }
+            }
+            if (hook_installer_alive_map == 0) hook_installer_alive_map = map;
+            else CloseHandle(map);
+        }
+    }
     JNIEnv *env = jvm->env;
     JIds *ids = jvm->ids;
     // Build the per-class hook records before the ClassFileLoadHook is enabled: the callback matches a
@@ -153,6 +183,11 @@ extern "C" int install_class_hooks(Jvm *jvm, JvmtiTable **jvmti) {
     }
     if (classfile_hooks_first_error) __atomic_store_n(&classfile_hooks_world_client_pending, 0, __ATOMIC_SEQ_CST);
     __atomic_exchange_n(&classfile_hooks_1_while_hooks_are_installed, 1, __ATOMIC_SEQ_CST);
+    // The client is live: raise the process-scoped flag the second-instance guard reads.
+    if (hook_installer_alive_map) {
+        unsigned char *view = (unsigned char *)MapViewOfFile(hook_installer_alive_map, FS_FILE_MAP_READ | FS_FILE_MAP_WRITE, 0, 0, 64);
+        if (view) { view[0] = 1; UnmapViewOfFile(view); }
+    }
     // Keep the ClassFileLoadHook enabled: classes that were not loaded yet (RenderPlayer,
     // WorldClient, ...) are only retransformed when the game loads them after joining a world.
     return classfile_hooks_first_error;

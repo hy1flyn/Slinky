@@ -179,9 +179,19 @@ if ($doClient) {
     if (-not $needConfigure) {
         Write-Ok 'reusing the existing configuration'
     } else {
+        # Upstream's OneClient Calamus mapping gate defaults to ON and needs the
+        # authoritative client-intermediary.jar to generate/verify the manifest. Pass
+        # OFF automatically when that jar is not installed on this machine so the
+        # normal build still works; set OPENSLINKY_ONECLIENT_RUNTIME_JAR and reconfigure
+        # to enable the gate.
+        $oneClientJar = Join-Path $env:APPDATA 'PrismLauncher\instances\OneClient 1.8.9\minecraft\.fabric\remappedJars\minecraft-1.8.9-0.20.1\client-intermediary.jar'
+        $oneClient = 'OFF'
+        if (Test-Path -LiteralPath $oneClientJar) { $oneClient = 'ON' }
+        else { Write-Host '  note: OneClient runtime jar not found; OPENSLINKY_ENABLE_ONECLIENT=OFF' -ForegroundColor DarkYellow }
         & $cmake -S $Root -B $BuildClient -G Ninja `
             "-DCMAKE_TOOLCHAIN_FILE=$toolchain" `
             "-DCMAKE_MAKE_PROGRAM=$ninja" `
+            "-DOPENSLINKY_ENABLE_ONECLIENT=$oneClient" `
             '-DCMAKE_BUILD_TYPE=Release'
         if ($LASTEXITCODE -ne 0) { Write-Bad 'cmake configure failed'; exit $LASTEXITCODE }
     }
